@@ -69,19 +69,75 @@ def query_graph_raw(
             active_driver.close()
 
 
-def load_graph(cypher_path: Path | None = None, driver=None) -> None:
+def split_cypher_statements(script: str) -> list[str]:
+    """Split a Cypher script into individual statements.
+
+    Ignores single-line // comments and does not split on semicolons inside
+    single- or double-quoted strings.
+    """
+    statements: list[str] = []
+    buf: list[str] = []
+    in_quote: str | None = None
+    i = 0
+    n = len(script)
+
+    while i < n:
+        ch = script[i]
+        if in_quote is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(script[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+
+        if ch == "/" and i + 1 < n and script[i + 1] == "/":
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+
+        if ch in ("'", '"'):
+            in_quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf.clear()
+            i += 1
+            continue
+
+        buf.append(ch)
+        i += 1
+
+    trailing = "".join(buf).strip()
+    if trailing:
+        statements.append(trailing)
+    return statements
+
+
+def load_graph(cypher_path: Path | None = None, driver=None) -> int:
     path = cypher_path if cypher_path is not None else CYPHER_PATH
     script = path.read_text(encoding="utf-8")
+    statements = split_cypher_statements(script)
     owns_driver = driver is None
     active_driver = driver if driver is not None else _make_driver()
     try:
         with active_driver.session() as session:
-            session.run(script)
+            for stmt in statements:
+                session.run(stmt)
     finally:
         if owns_driver:
             active_driver.close()
+    return len(statements)
 
 
 if __name__ == "__main__":
-    load_graph()
-    print(f"Loaded knowledge graph from {CYPHER_PATH}")
+    count = load_graph()
+    print(f"Loaded {count} Cypher statements from {CYPHER_PATH}")

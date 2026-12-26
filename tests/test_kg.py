@@ -89,3 +89,48 @@ def test_query_graph_tool_and_schema():
     assert "query_graph" in names
     schema_props = list(tools.query_graph.tool_call_schema.model_json_schema()["properties"].keys())
     assert schema_props == ["product", "symptom"]
+
+
+def test_split_cypher_handles_comments_and_strings():
+    script = """
+    // comment with ; semicolon
+    MERGE (a:Policy {name: "One; Two"});
+    MERGE (b:Policy {name: 'Three; Four'}); // trailing comment
+    """
+    stmts = kg.split_cypher_statements(script)
+    assert len(stmts) == 2
+    assert stmts[0] == 'MERGE (a:Policy {name: "One; Two"})'
+    assert stmts[1] == "MERGE (b:Policy {name: 'Three; Four'})"
+
+
+def test_load_graph_runs_each_statement_separately(tmp_path):
+    executed = []
+
+    class RecordingSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def run(self, query, params=None):
+            executed.append(query)
+            return []
+
+    class RecordingDriver:
+        def session(self):
+            return RecordingSession()
+
+        def close(self):
+            pass
+
+    cypher_file = tmp_path / "sample.cypher"
+    cypher_file.write_text(
+        '// header; comment\nMERGE (a:X {name: "A;1"});\nMERGE (b:Y {name: "B"});\n',
+        encoding="utf-8",
+    )
+
+    count = kg.load_graph(cypher_path=cypher_file, driver=RecordingDriver())
+    assert count == 2
+    assert len(executed) == 2
+    assert all(";" not in s.replace("A;1", "") for s in executed)
