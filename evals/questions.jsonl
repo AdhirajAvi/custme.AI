@@ -1,0 +1,5 @@
+{"id": "q1", "user_id": "u1", "question": "Where is my order ORD-1003?", "expected_tools": ["get_order"]}
+{"id": "q2", "user_id": "u1", "question": "What items were in my order ORD-1001 and when was it delivered?", "expected_tools": ["get_order"]}
+{"id": "q3", "user_id": "u1", "question": "Can you check the status of order ORD-1004?", "expected_tools": ["get_order"]}
+{"id": "q4", "user_id": "u1", "question": "Please open a support ticket for ORD-1001 because my wireless mouse arrived broken.", "expected_tools": ["create_ticket"]}
+{"id": "q5", "user_id": "u1", "question": "Create a ticket about my account email not receiving order confirmations.", "expected_tools": ["create_ticket"]}
