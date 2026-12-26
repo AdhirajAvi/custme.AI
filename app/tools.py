@@ -6,6 +6,7 @@ from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.types import interrupt
 
 from app.db import get_connection
+from app.kg import query_graph_raw
 from app.rag import search_docs_raw
 
 
@@ -228,4 +229,15 @@ def search_docs(query: str) -> dict:
     return search_docs_raw(query, top_k=4)
 
 
-TOOLS = [search_docs, get_order, create_ticket, issue_refund, human_assistance]
+@tool
+def query_graph(product: str, symptom: str | None = None) -> dict:
+    """Look up a product's components, known issues, fixes, and warranty/refund policies.
+
+    Use this tool for structured product-relationship questions such as which
+    components a product has, what fixes a known symptom, or which policies
+    cover a specific product. Pass an optional symptom keyword to narrow issues.
+    """
+    return query_graph_raw(product=product, symptom=symptom)
+
+
+TOOLS = [search_docs, query_graph, get_order, create_ticket, issue_refund, human_assistance]
