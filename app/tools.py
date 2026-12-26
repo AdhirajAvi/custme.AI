@@ -1,7 +1,9 @@
+from datetime import date
 from typing import Annotated
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolCallId, tool
+from langgraph.types import interrupt
 
 from app.db import get_connection
 
@@ -93,4 +95,125 @@ def create_ticket(
     return dict(row)
 
 
-TOOLS = [get_order, create_ticket]
+def _check_refund_eligibility(
+    conn, user_id: str, order_id: str
+) -> tuple[dict | None, str | None]:
+    order = conn.execute(
+        """
+        SELECT id, user_id, status, total_amount, delivered_at
+        FROM orders
+        WHERE id = ? AND user_id = ?
+        """,
+        (order_id, user_id),
+    ).fetchone()
+    if order is None:
+        return None, f"Order {order_id} not found."
+    if order["status"] != "delivered" or not order["delivered_at"]:
+        return None, f"Order {order_id} is not delivered yet (status: {order['status']})."
+
+    delivered_date = date.fromisoformat(order["delivered_at"][:10])
+    days_since_delivery = (date.today() - delivered_date).days
+    if days_since_delivery > 7:
+        return (
+            None,
+            f"Order {order_id} was delivered {days_since_delivery} days ago, outside the 7-day refund window.",
+        )
+
+    existing_refund = conn.execute(
+        "SELECT id FROM refunds WHERE order_id = ?",
+        (order_id,),
+    ).fetchone()
+    if existing_refund is not None:
+        return None, f"Order {order_id} has already been refunded."
+
+    return dict(order), None
+
+
+@tool
+def issue_refund(
+    order_id: str,
+    reason: str,
+    config: RunnableConfig,
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> dict:
+    """Issue a full refund for an eligible order after human admin approval."""
+    user_id = _get_user_id(config)
+
+    # Read-only check before interrupt: never write to the DB before interrupt().
+    with get_connection() as conn:
+        order, error = _check_refund_eligibility(conn, user_id, order_id)
+    if error is not None or order is None:
+        return {"status": "ineligible", "order_id": order_id, "error": error}
+
+    amount = order["total_amount"]
+    response = interrupt(
+        {
+            "type": "refund",
+            "user_id": user_id,
+            "order_id": order_id,
+            "amount": amount,
+            "reason": reason,
+        }
+    )
+
+    decision = str(response.get("decision", "")).strip().lower()
+    message = str(response.get("message", "")).strip()
+    if decision != "approve":
+        return {
+            "status": "rejected",
+            "order_id": order_id,
+            "amount": amount,
+            "message": message or "Refund rejected by admin.",
+        }
+
+    # Re-check idempotency and eligibility before writing.
+    with get_connection() as conn:
+        existing_by_call = conn.execute(
+            """
+            SELECT id, tool_call_id, user_id, order_id, amount, reason, status, created_at
+            FROM refunds
+            WHERE tool_call_id = ?
+            """,
+            (tool_call_id,),
+        ).fetchone()
+        if existing_by_call is not None:
+            result = dict(existing_by_call)
+            result["message"] = message
+            return result
+
+        order, error = _check_refund_eligibility(conn, user_id, order_id)
+        if error is not None or order is None:
+            return {"status": "ineligible", "order_id": order_id, "error": error}
+
+        cursor = conn.execute(
+            """
+            INSERT INTO refunds (tool_call_id, user_id, order_id, amount, reason, status)
+            VALUES (?, ?, ?, ?, ?, 'approved')
+            """,
+            (tool_call_id, user_id, order_id, order["total_amount"], reason),
+        )
+        row = conn.execute(
+            """
+            SELECT id, tool_call_id, user_id, order_id, amount, reason, status, created_at
+            FROM refunds
+            WHERE id = ?
+            """,
+            (cursor.lastrowid,),
+        ).fetchone()
+
+    result = dict(row)
+    result["message"] = message
+    return result
+
+
+@tool
+def human_assistance(query: str, config: RunnableConfig) -> str:
+    """Ask a human support admin for help when other tools cannot solve the query."""
+    user_id = _get_user_id(config)
+    response = interrupt({"type": "help", "user_id": user_id, "query": query})
+    if isinstance(response, dict):
+        return str(response.get("message", response))
+    return str(response)
+
+
+TOOLS = [get_order, create_ticket, issue_refund, human_assistance]

@@ -3,3 +3,7 @@
 {"id": "q3", "user_id": "u1", "question": "Can you check the status of order ORD-1004?", "expected_tools": ["get_order"]}
 {"id": "q4", "user_id": "u1", "question": "Please open a support ticket for ORD-1001 because my wireless mouse arrived broken.", "expected_tools": ["create_ticket"]}
 {"id": "q5", "user_id": "u1", "question": "Create a ticket about my account email not receiving order confirmations.", "expected_tools": ["create_ticket"]}
+{"id": "q6", "user_id": "u1", "question": "Please refund my order ORD-1001 because the mouse is defective.", "expected_tools": ["issue_refund"]}
+{"id": "q7", "user_id": "u1", "question": "Can I get a refund for ORD-1005 even though it was delivered over a month ago?", "expected_tools": ["issue_refund"]}
+{"id": "q8", "user_id": "u1", "question": "Refund both ORD-1001 and ORD-1002 please, they arrived damaged.", "expected_tools": ["issue_refund"]}
+{"id": "q9", "user_id": "u1", "question": "Can a human agent grant me a special one-time loyalty discount exception?", "expected_tools": ["human_assistance"]}
