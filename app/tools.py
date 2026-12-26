@@ -6,6 +6,7 @@ from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.types import interrupt
 
 from app.db import get_connection
+from app.rag import search_docs_raw
 
 
 def _get_user_id(config: RunnableConfig) -> str:
@@ -216,4 +217,15 @@ def human_assistance(query: str, config: RunnableConfig) -> str:
     return str(response)
 
 
-TOOLS = [get_order, create_ticket, issue_refund, human_assistance]
+@tool
+def search_docs(query: str) -> dict:
+    """Search support policy, shipping, warranty, troubleshooting, and account FAQ documents.
+
+    Use this tool for general company policies, refund rules, shipping times,
+    warranty terms, troubleshooting steps, and account FAQs. Returns the top 4
+    matching chunks with text, source filename, and similarity score.
+    """
+    return search_docs_raw(query, top_k=4)
+
+
+TOOLS = [search_docs, get_order, create_ticket, issue_refund, human_assistance]
