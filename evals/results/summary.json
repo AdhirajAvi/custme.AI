@@ -1,0 +1,144 @@
+{
+  "timestamp": "2026-12-27T14:51:04.140363+00:00",
+  "total_cases": 48,
+  "errors": 1,
+  "tool_choice_flexible": {
+    "exact_set_accuracy": 0.851,
+    "exact_matches": 40,
+    "total_scored": 47,
+    "macro_f1": 0.928,
+    "per_tool": {
+      "search_docs": {
+        "precision": 0.647,
+        "recall": 1.0,
+        "f1": 0.786,
+        "tp": 11,
+        "fp": 6,
+        "fn": 0
+      },
+      "query_graph": {
+        "precision": 0.9,
+        "recall": 1.0,
+        "f1": 0.947,
+        "tp": 9,
+        "fp": 1,
+        "fn": 0
+      },
+      "get_order": {
+        "precision": 0.857,
+        "recall": 1.0,
+        "f1": 0.923,
+        "tp": 12,
+        "fp": 2,
+        "fn": 0
+      },
+      "create_ticket": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "issue_refund": {
+        "precision": 1.0,
+        "recall": 0.833,
+        "f1": 0.909,
+        "tp": 5,
+        "fp": 0,
+        "fn": 1
+      },
+      "human_assistance": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0
+      }
+    }
+  },
+  "tool_choice_strict": {
+    "exact_set_accuracy": 0.809,
+    "exact_matches": 38,
+    "total_scored": 47,
+    "macro_f1": 0.898,
+    "per_tool": {
+      "search_docs": {
+        "precision": 0.647,
+        "recall": 0.846,
+        "f1": 0.733,
+        "tp": 11,
+        "fp": 6,
+        "fn": 2
+      },
+      "query_graph": {
+        "precision": 0.7,
+        "recall": 1.0,
+        "f1": 0.824,
+        "tp": 7,
+        "fp": 3,
+        "fn": 0
+      },
+      "get_order": {
+        "precision": 0.857,
+        "recall": 1.0,
+        "f1": 0.923,
+        "tp": 12,
+        "fp": 2,
+        "fn": 0
+      },
+      "create_ticket": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 4,
+        "fp": 0,
+        "fn": 0
+      },
+      "issue_refund": {
+        "precision": 1.0,
+        "recall": 0.833,
+        "f1": 0.909,
+        "tp": 5,
+        "fp": 0,
+        "fn": 1
+      },
+      "human_assistance": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "tp": 3,
+        "fp": 0,
+        "fn": 0
+      }
+    }
+  },
+  "retrieval": {
+    "cases": 12,
+    "recall_at_4": 1.0,
+    "mrr": 1.0
+  },
+  "knowledge_graph": {
+    "cases": 7,
+    "avg_precision": 0.589,
+    "avg_recall": 1.0
+  },
+  "answers": {
+    "scored_cases": 47,
+    "avg_faithfulness": 4.91,
+    "avg_relevance": 4.87
+  },
+  "memory_check": {
+    "recall_ok": true,
+    "no_leak_ok": true,
+    "u1_hits": [
+      "User prefers express shipping for all orders"
+    ],
+    "u2_hits": []
+  },
+  "hitl_pytest": {
+    "returncode": 0,
+    "summary": "9 passed in 3.31s"
+  }
+}
