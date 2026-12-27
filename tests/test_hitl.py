@@ -240,3 +240,32 @@ def test_resume_after_rebuilding_graph_from_same_checkpoint(env):
         rows = conn.execute("SELECT order_id, tool_call_id FROM refunds").fetchall()
     assert len(rows) == 1
     assert dict(rows[0]) == {"order_id": "ORD-1001", "tool_call_id": "c-rebuild"}
+
+
+def test_system_prompt_includes_today_and_refund_rule(env):
+    from datetime import date
+
+    _, ckpt_db = env
+    seen_prompts = []
+
+    class CaptureModel:
+        def invoke(self, messages):
+            seen_prompts.append(messages[0].content)
+            return AIMessage(content="OK")
+
+    saver = make_checkpointer(ckpt_db)
+    try:
+        graph = build_graph(saver, llm_with_tools=CaptureModel())
+        graph.invoke(
+            {"messages": [HumanMessage(content="Can I refund ORD-1001?")], "memories": []},
+            {"configurable": {"thread_id": "t-prompt", "user_id": "u1"}},
+        )
+    finally:
+        saver.conn.close()
+
+    assert len(seen_prompts) == 1
+    assert f"Today's date is {date.today().isoformat()}." in seen_prompts[0]
+    assert (
+        "For any refund request, or a follow-up about one, always call issue_refund; "
+        "do not judge eligibility or refund status yourself."
+    ) in seen_prompts[0]

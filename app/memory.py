@@ -15,6 +15,12 @@ logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
 MEM0_HISTORY_DB_PATH = BASE_DIR / "data" / "mem0_history.db"
 
+MEMORY_INSTRUCTIONS = (
+    "Only store durable customer preferences (e.g. shipping speed, contact preferences) "
+    "and past product problems. Do NOT store order status, refund status, payment details, "
+    "or admin notes."
+)
+
 _memory_instance = None
 
 
@@ -46,6 +52,7 @@ def build_mem0_config() -> dict:
             },
         },
         "history_db_path": str(MEM0_HISTORY_DB_PATH),
+        "custom_instructions": MEMORY_INSTRUCTIONS,
     }
 
 

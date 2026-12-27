@@ -66,12 +66,14 @@ LangGraph style. No extra features or abstractions.
   collection `customer_memory` (matching `EMBEDDING_DIM`), and `history_db_path` at
   `data/mem0_history.db` (ignored by `data/*.db*` in `.gitignore`). Smoke script
   `check_memory.py` adds a memory for `u1` and searches it as `u1` and `u2`.
-- **5b**: Wire graph `START -> load_memory -> chatbot <-> tools; chatbot -> save_memory -> END`
+- **5b (done)**: Wired graph `START -> load_memory -> chatbot <-> tools; chatbot -> save_memory -> END`
   keeping the `Send` tool route. `load_memory` searches using the latest user message filtered
   by `user_id` from run config and replaces `state["memories"]`. `chatbot` adds memories as
   background context only. `save_memory` saves only the latest customer message and final
-  reply (preferences and past problems only; no order/refund status, payment details, or
-  admin notes), handles failures gracefully, and avoids saving the same turn twice on resume.
+  reply (with `custom_instructions` limiting extraction to preferences and past problems),
+  handles failures gracefully, and runs once per turn (never twice on resume). Added
+  `tests/conftest.py` (autouse fake memory), `tests/test_memory.py`, and memory questions
+  (`q17`–`q19`) in `evals/questions.jsonl`.
 - Tests with fake memory and fake model (no API calls) + memory questions in
   `evals/questions.jsonl`.
 

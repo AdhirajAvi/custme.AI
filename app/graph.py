@@ -1,17 +1,23 @@
+import logging
 import sqlite3
+from datetime import date
 from pathlib import Path
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, Send
 
+from app import memory as memory_module
 from app.config import GEMINI_API_KEY, GEMINI_MODEL
 from app.db import init_db
 from app.state import State
 from app.tools import TOOLS
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CHECKPOINT_DB_PATH = BASE_DIR / "data" / "checkpoints.db"
@@ -20,6 +26,8 @@ SYSTEM_PROMPT = (
     "You are a helpful customer support assistant. "
     "Ask the customer for missing details such as the order ID. "
     "If an order is not found, ask the customer to check the ID; do not escalate for that alone. "
+    "For any refund request, or a follow-up about one, always call issue_refund; "
+    "do not judge eligibility or refund status yourself. "
     "When nothing is found, say you don't have that information; do not guess what the store sells. "
     "Answer from tool results and admit when nothing relevant is found. "
     "Use human_assistance only when other tools cannot solve the query. "
@@ -35,27 +43,103 @@ def make_llm():
     ).bind_tools(TOOLS)
 
 
-def build_graph(checkpointer, llm_with_tools=None):
+def _message_text(msg) -> str:
+    content = getattr(msg, "content", "")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(p for p in parts if p).strip()
+    return str(content).strip()
+
+
+def _latest_human_text(messages: list) -> str:
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            return _message_text(msg)
+    return ""
+
+
+def _latest_ai_text(messages: list) -> str:
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage):
+            text = _message_text(msg)
+            if text:
+                return text
+    return ""
+
+
+def build_graph(checkpointer, llm_with_tools=None, memory=None):
     model = llm_with_tools if llm_with_tools is not None else make_llm()
 
+    def load_memory(state: State, config: RunnableConfig) -> dict:
+        user_id = config.get("configurable", {}).get("user_id")
+        query = _latest_human_text(state["messages"])
+        if not user_id or not query:
+            return {"memories": []}
+        try:
+            results = memory_module.search_memories(query, user_id=str(user_id), memory=memory)
+        except Exception as exc:
+            logger.warning("load_memory failed for user_id=%s: %s", user_id, exc)
+            results = []
+        # Replace old memories with the latest search results.
+        return {"memories": list(results)}
+
     def chatbot(state: State) -> dict:
-        messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"]]
+        system_content = f"Today's date is {date.today().isoformat()}.\n\n{SYSTEM_PROMPT}"
+        memories = state.get("memories") or []
+        if memories:
+            bullet_list = "\n".join(f"- {m}" for m in memories)
+            system_content = (
+                f"{SYSTEM_PROMPT}\n\n"
+                "Customer background memories (background context only; "
+                "order and refund facts must still come from tools):\n"
+                f"{bullet_list}"
+            )
+        messages = [SystemMessage(content=system_content), *state["messages"]]
         return {"messages": [model.invoke(messages)]}
+
+    def save_memory(state: State, config: RunnableConfig) -> dict:
+        user_id = config.get("configurable", {}).get("user_id")
+        user_text = _latest_human_text(state["messages"])
+        reply_text = _latest_ai_text(state["messages"])
+        if user_id and user_text and reply_text:
+            try:
+                memory_module.add_memory(
+                    [
+                        {"role": "user", "content": user_text},
+                        {"role": "assistant", "content": reply_text},
+                    ],
+                    user_id=str(user_id),
+                    memory=memory,
+                )
+            except Exception as exc:
+                logger.warning("save_memory failed for user_id=%s: %s", user_id, exc)
+        return {}
 
     def route_tools(state: State):
         last_message = state["messages"][-1]
         tool_calls = getattr(last_message, "tool_calls", None)
         if tool_calls:
             return [Send("tools", [call]) for call in tool_calls]
-        return END
+        return "save_memory"
 
     builder = StateGraph(State)
+    builder.add_node("load_memory", load_memory)
     builder.add_node("chatbot", chatbot)
     builder.add_node("tools", ToolNode(TOOLS))
+    builder.add_node("save_memory", save_memory)
 
-    builder.add_edge(START, "chatbot")
-    builder.add_conditional_edges("chatbot", route_tools, ["tools", END])
+    builder.add_edge(START, "load_memory")
+    builder.add_edge("load_memory", "chatbot")
+    builder.add_conditional_edges("chatbot", route_tools, ["tools", "save_memory"])
     builder.add_edge("tools", "chatbot")
+    builder.add_edge("save_memory", END)
 
     return builder.compile(checkpointer=checkpointer)
 
