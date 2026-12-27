@@ -67,6 +67,7 @@ def test_refund_approve(env):
         "order_id": "ORD-1001",
         "amount": 79.99,
         "reason": "Broken wheel",
+        "tool_call_id": "c-approve",
     }
 
     # No DB write before resume.
@@ -265,7 +266,40 @@ def test_system_prompt_includes_today_and_refund_rule(env):
 
     assert len(seen_prompts) == 1
     assert f"Today's date is {date.today().isoformat()}." in seen_prompts[0]
-    assert (
-        "For any refund request, or a follow-up about one, always call issue_refund; "
-        "do not judge eligibility or refund status yourself."
-    ) in seen_prompts[0]
+    assert "For a new refund request, call issue_refund; do not judge eligibility yourself." in seen_prompts[0]
+    assert "For a follow-up about a refund, call get_order first" in seen_prompts[0]
+
+
+def test_system_prompt_keeps_today_and_refund_rule_with_memories(env, monkeypatch):
+    from datetime import date
+
+    from app import memory as memory_module
+
+    _, ckpt_db = env
+    seen_prompts = []
+
+    class CaptureModel:
+        def invoke(self, messages):
+            seen_prompts.append(messages[0].content)
+            return AIMessage(content="OK")
+
+    monkeypatch.setattr(
+        memory_module,
+        "search_memories",
+        lambda *args, **kwargs: ["User prefers express shipping"],
+    )
+
+    saver = make_checkpointer(ckpt_db)
+    try:
+        graph = build_graph(saver, llm_with_tools=CaptureModel())
+        graph.invoke(
+            {"messages": [HumanMessage(content="Can I refund ORD-1001?")], "memories": []},
+            {"configurable": {"thread_id": "t-prompt-mem", "user_id": "u1"}},
+        )
+    finally:
+        saver.conn.close()
+
+    assert len(seen_prompts) == 1
+    assert f"Today's date is {date.today().isoformat()}." in seen_prompts[0]
+    assert "For a new refund request, call issue_refund; do not judge eligibility yourself." in seen_prompts[0]
+    assert "User prefers express shipping" in seen_prompts[0]

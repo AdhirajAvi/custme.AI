@@ -86,3 +86,16 @@ def test_create_ticket_rejects_other_users_order(temp_db):
     with db.get_connection(temp_db) as conn:
         count = conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
     assert count == 0
+
+
+def test_get_order_without_order_id_lists_only_users_orders(temp_db):
+    config = {"configurable": {"user_id": "u1"}}
+    result = tools.get_order.invoke({}, config=config)
+
+    assert "orders" in result
+    ids = {o["id"] for o in result["orders"]}
+    assert ids == {"ORD-1001", "ORD-1002", "ORD-1003", "ORD-1005"}
+    assert "ORD-1004" not in ids
+    by_id = {o["id"]: o for o in result["orders"]}
+    assert by_id["ORD-1001"]["products"] == ["Wireless Mouse", "USB-C Hub"]
+    assert by_id["ORD-1001"]["refund_status"] == "none"

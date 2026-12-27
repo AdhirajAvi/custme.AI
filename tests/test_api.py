@@ -260,3 +260,133 @@ def test_pending_item_survives_restart(env):
         assert r.json()["reply"] == "Done after restart."
     finally:
         saver2.conn.close()
+
+
+def test_duplicate_refund_from_new_chat_no_second_card_and_approve(env):
+    app_db, ckpt_db = env
+    client, saver = _make_client(
+        app_db,
+        ckpt_db,
+        FakeModel([_refund_call("c-dup-1", "ORD-1001")], reply="Awaiting review."),
+    )
+    try:
+        # First chat opens pending approval for ORD-1001.
+        r1 = client.post(
+            "/chat",
+            json={"user_id": "u1", "thread_id": "t-dup-1", "message": "Refund ORD-1001"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["status"] == "pending"
+        intr_id = r1.json()["pending"][0]["interrupt_id"]
+
+        # Second chat tries to refund ORD-1001 again while pending.
+        saver2_model = FakeModel([_refund_call("c-dup-2", "ORD-1001")], reply="Already pending.")
+        g2 = build_graph(saver, llm_with_tools=saver2_model)
+        client2 = TestClient(create_app(app_graph=g2, conn_factory=lambda: db.get_connection(app_db)))
+        r2 = client2.post(
+            "/chat",
+            json={"user_id": "u1", "thread_id": "t-dup-2", "message": "Refund ORD-1001 again"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["status"] == "ok"
+        assert r2.json()["pending"] == []
+
+        # Still only ONE pending approval card.
+        pending = client.get("/pending").json()["items"]
+        assert len(pending) == 1
+        assert pending[0]["interrupt_id"] == intr_id
+
+        # get_order without order_id shows ORD-1001 as pending and excludes u2's ORD-1004.
+        orders_res = tools.get_order.invoke({}, config={"configurable": {"user_id": "u1"}})
+        by_id = {o["id"]: o for o in orders_res["orders"]}
+        assert "ORD-1004" not in by_id
+        assert by_id["ORD-1001"]["refund_status"] == "pending"
+
+        # Approving the first request succeeds (does not treat itself as duplicate) and saves one refund.
+        resumed = client.post(
+            "/resume",
+            json={"interrupt_id": intr_id, "decision": "approve", "message": "OK"},
+        )
+        assert resumed.status_code == 200
+        assert resumed.json()["status"] == "ok"
+
+        with db.get_connection(app_db) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM refunds").fetchone()[0] == 1
+
+        orders_after = tools.get_order.invoke({}, config={"configurable": {"user_id": "u1"}})
+        by_id_after = {o["id"]: o for o in orders_after["orders"]}
+        assert by_id_after["ORD-1001"]["refund_status"] == "approved"
+    finally:
+        saver.conn.close()
+
+
+def test_reject_allows_new_refund_request(env):
+    app_db, ckpt_db = env
+    client, saver = _make_client(
+        app_db,
+        ckpt_db,
+        FakeModel([_refund_call("c-rj-1", "ORD-1001")], reply="Rejected."),
+    )
+    try:
+        r1 = client.post(
+            "/chat",
+            json={"user_id": "u1", "thread_id": "t-rj-1", "message": "Refund ORD-1001"},
+        )
+        intr_id = r1.json()["pending"][0]["interrupt_id"]
+        res = client.post(
+            "/resume",
+            json={"interrupt_id": intr_id, "decision": "reject", "message": "Need photo"},
+        )
+        assert res.status_code == 200
+
+        orders_mid = tools.get_order.invoke({}, config={"configurable": {"user_id": "u1"}})
+        by_id_mid = {o["id"]: o for o in orders_mid["orders"]}
+        assert by_id_mid["ORD-1001"]["refund_status"] == "rejected"
+
+        # New request after rejection is allowed and creates a fresh pending card.
+        g2 = build_graph(
+            saver,
+            llm_with_tools=FakeModel([_refund_call("c-rj-2", "ORD-1001")], reply="Pending again."),
+        )
+        client2 = TestClient(create_app(app_graph=g2, conn_factory=lambda: db.get_connection(app_db)))
+        r2 = client2.post(
+            "/chat",
+            json={"user_id": "u1", "thread_id": "t-rj-2", "message": "Refund ORD-1001 again"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["status"] == "pending"
+        assert len(client.get("/pending").json()["items"]) == 1
+    finally:
+        saver.conn.close()
+
+
+def test_duplicate_guard_resume_after_restart(env):
+    app_db, ckpt_db = env
+    client1, saver1 = _make_client(
+        app_db,
+        ckpt_db,
+        FakeModel([_refund_call("c-rs-1", "ORD-1001")], reply="Done."),
+    )
+    r1 = client1.post(
+        "/chat",
+        json={"user_id": "u1", "thread_id": "t-rs-1", "message": "Refund ORD-1001"},
+    )
+    intr_id = r1.json()["pending"][0]["interrupt_id"]
+    saver1.conn.close()
+
+    # Restart API with same DB files.
+    client2, saver2 = _make_client(app_db, ckpt_db, FakeModel(reply="Approved after restart."))
+    try:
+        res = client2.post(
+            "/resume",
+            json={"interrupt_id": intr_id, "decision": "approve", "message": "OK"},
+        )
+        assert res.status_code == 200
+        assert res.json()["status"] == "ok"
+
+        with db.get_connection(app_db) as conn:
+            rows = conn.execute("SELECT order_id, tool_call_id FROM refunds").fetchall()
+        assert len(rows) == 1
+        assert dict(rows[0]) == {"order_id": "ORD-1001", "tool_call_id": "c-rs-1"}
+    finally:
+        saver2.conn.close()

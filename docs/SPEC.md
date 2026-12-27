@@ -74,8 +74,6 @@ LangGraph style. No extra features or abstractions.
   handles failures gracefully, and runs once per turn (never twice on resume). Added
   `tests/conftest.py` (autouse fake memory), `tests/test_memory.py`, and memory questions
   (`q17`–`q19`) in `evals/questions.jsonl`.
-- Tests with fake memory and fake model (no API calls) + memory questions in
-  `evals/questions.jsonl`.
 
 ## PHASE 6 — EVALS & README
 - Full evaluation suite: F1 per tool, Recall@4, MRR, knowledge graph precision/recall,

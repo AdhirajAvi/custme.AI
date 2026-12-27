@@ -26,8 +26,10 @@ SYSTEM_PROMPT = (
     "You are a helpful customer support assistant. "
     "Ask the customer for missing details such as the order ID. "
     "If an order is not found, ask the customer to check the ID; do not escalate for that alone. "
-    "For any refund request, or a follow-up about one, always call issue_refund; "
-    "do not judge eligibility or refund status yourself. "
+    "For a new refund request, call issue_refund; do not judge eligibility yourself. "
+    "For a follow-up about a refund, call get_order first (without order_id if not given); "
+    "if the order's refund_status is pending, say it awaits admin review and do not call issue_refund; "
+    "if several orders could match, ask which order. "
     "When nothing is found, say you don't have that information; do not guess what the store sells. "
     "Answer from tool results and admit when nothing relevant is found. "
     "Use human_assistance only when other tools cannot solve the query. "
@@ -96,7 +98,7 @@ def build_graph(checkpointer, llm_with_tools=None, memory=None):
         if memories:
             bullet_list = "\n".join(f"- {m}" for m in memories)
             system_content = (
-                f"{SYSTEM_PROMPT}\n\n"
+                f"{system_content}\n\n"
                 "Customer background memories (background context only; "
                 "order and refund facts must still come from tools):\n"
                 f"{bullet_list}"

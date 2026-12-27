@@ -1,3 +1,4 @@
+import json
 from datetime import date
 from typing import Annotated
 
@@ -17,11 +18,67 @@ def _get_user_id(config: RunnableConfig) -> str:
     return str(user_id)
 
 
+def _refund_status(conn, user_id: str, order_id: str) -> str:
+    refund = conn.execute(
+        "SELECT status FROM refunds WHERE user_id = ? AND order_id = ? ORDER BY id DESC LIMIT 1",
+        (user_id, order_id),
+    ).fetchone()
+    if refund is not None:
+        return str(refund["status"])
+
+    rows = conn.execute(
+        """
+        SELECT payload, status
+        FROM approvals
+        WHERE user_id = ? AND action = 'refund'
+        ORDER BY id DESC
+        """,
+        (user_id,),
+    ).fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if payload.get("order_id") != order_id:
+            continue
+        status = str(row["status"]).strip().lower()
+        if status == "pending":
+            return "pending"
+        if status in {"approve", "approved"}:
+            return "approved"
+        if status in {"reject", "rejected"}:
+            return "rejected"
+    return "none"
+
+
 @tool
-def get_order(order_id: str, config: RunnableConfig) -> dict:
-    """Look up details and items for one of the current user's orders."""
+def get_order(config: RunnableConfig, order_id: str | None = None) -> dict:
+    """Look up details for one order, or list all of the current user's orders when order_id is omitted."""
     user_id = _get_user_id(config)
     with get_connection() as conn:
+        if not order_id:
+            orders = conn.execute(
+                """
+                SELECT id, user_id, status, total_amount, created_at, delivered_at
+                FROM orders
+                WHERE user_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            result_orders = []
+            for order in orders:
+                items = conn.execute(
+                    "SELECT product_name FROM order_items WHERE order_id = ?",
+                    (order["id"],),
+                ).fetchall()
+                entry = dict(order)
+                entry["products"] = [item["product_name"] for item in items]
+                entry["refund_status"] = _refund_status(conn, user_id, order["id"])
+                result_orders.append(entry)
+            return {"orders": result_orders}
+
         order = conn.execute(
             """
             SELECT id, user_id, status, total_amount, created_at, delivered_at
@@ -42,9 +99,11 @@ def get_order(order_id: str, config: RunnableConfig) -> dict:
             """,
             (order_id,),
         ).fetchall()
+        refund_status = _refund_status(conn, user_id, order_id)
 
     result = dict(order)
     result["items"] = [dict(item) for item in items]
+    result["refund_status"] = refund_status
     return result
 
 
@@ -98,7 +157,10 @@ def create_ticket(
 
 
 def _check_refund_eligibility(
-    conn, user_id: str, order_id: str
+    conn,
+    user_id: str,
+    order_id: str,
+    exclude_tool_call_id: str | None = None,
 ) -> tuple[dict | None, str | None]:
     order = conn.execute(
         """
@@ -128,6 +190,25 @@ def _check_refund_eligibility(
     if existing_refund is not None:
         return None, f"Order {order_id} has already been refunded."
 
+    pending_rows = conn.execute(
+        """
+        SELECT payload
+        FROM approvals
+        WHERE user_id = ? AND action = 'refund' AND status = 'pending'
+        """,
+        (user_id,),
+    ).fetchall()
+    for row in pending_rows:
+        try:
+            payload = json.loads(row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if payload.get("order_id") != order_id:
+            continue
+        if exclude_tool_call_id and payload.get("tool_call_id") == exclude_tool_call_id:
+            continue
+        return None, f"Order {order_id} is already awaiting admin review for a refund."
+
     return dict(order), None
 
 
@@ -143,7 +224,9 @@ def issue_refund(
 
     # Read-only check before interrupt: never write to the DB before interrupt().
     with get_connection() as conn:
-        order, error = _check_refund_eligibility(conn, user_id, order_id)
+        order, error = _check_refund_eligibility(
+            conn, user_id, order_id, exclude_tool_call_id=tool_call_id
+        )
     if error is not None or order is None:
         return {"status": "ineligible", "order_id": order_id, "error": error}
 
@@ -155,6 +238,7 @@ def issue_refund(
             "order_id": order_id,
             "amount": amount,
             "reason": reason,
+            "tool_call_id": tool_call_id,
         }
     )
 
@@ -183,7 +267,9 @@ def issue_refund(
             result["message"] = message
             return result
 
-        order, error = _check_refund_eligibility(conn, user_id, order_id)
+        order, error = _check_refund_eligibility(
+            conn, user_id, order_id, exclude_tool_call_id=tool_call_id
+        )
         if error is not None or order is None:
             return {"status": "ineligible", "order_id": order_id, "error": error}
 
