@@ -1,6 +1,6 @@
 # Customer Support Agent
 
-Intermediate-level customer support agent built with **LangGraph**, **Gemini** (`langchain-google-genai`), **SQLite**, **Qdrant**, **Neo4j**, **Mem0**, **FastAPI**, and **Streamlit**.
+Customer support agent built with **LangGraph**, **Gemini** (`langchain-google-genai`), **SQLite**, **Qdrant**, **Neo4j**, **Mem0**, **FastAPI**, and **Streamlit**.
 
 ## What It Does
 - Looks up a customer's own orders and refund statuses (single order or full list).
