@@ -15,8 +15,8 @@ LangGraph style. No extra features or abstractions.
   2. Human in the loop (done)
   3. RAG and knowledge graph (done)
   4. API and UI (done)
-  5. Memory (next)
-  6. Evals and README
+  5. Memory (done)
+  6. Evals and README (done)
 
 ## FOLDERS
 `app/` (`config`, `state`, `graph`, `tools`, `db`, `rag`, `kg`, `memory`, `ingest`, `main`)
@@ -75,10 +75,24 @@ LangGraph style. No extra features or abstractions.
   `tests/conftest.py` (autouse fake memory), `tests/test_memory.py`, and memory questions
   (`q17`–`q19`) in `evals/questions.jsonl`.
 
-## PHASE 6 — EVALS & README
-- Full evaluation suite: F1 per tool, Recall@4, MRR, knowledge graph precision/recall,
-  answer faithfulness and relevance.
-- Final `README.md` with setup, architecture, run commands, and eval summary.
+## PHASE 6 — EVALS & README (COMPLETE)
+- **6a (done)**: Expanded `evals/questions.jsonl` to 48 cases across all 6 tools, no-tool,
+  multi-tool, follow-ups, unknown info, cross-user, and memory, with `acceptable_tools` and
+  complete `expected_facts` from `data/graph.cypher`.
+- **6b (done)**: Built `evals/run_evals.py` with isolated temp SQLite/checkpoint DBs,
+  per-case mock memory, separate live Mem0 isolation check (`eval_customer_memory`),
+  flexible & strict tool-choice F1, `Recall@4`/`MRR`, product-level KG precision/recall,
+  Gemini judge (faithfulness & relevance), and HITL pytest reporting.
+- **6c (done)**: Fixed judge JSON parsing with retries and separated `judge_error` from
+  agent `error` so tool scoring keeps all 48 cases; added `--rejudge` for targeted re-judging;
+  refined system prompt for multi-refund, follow-up, and no-memory cases; added Bitext-50
+  unseen-phrasing eval (`evals/bitext_50.jsonl`, `evals/run_bitext.py`).
+- **6d (done)**: Final `README.md` with architecture, setup/run commands, demo script,
+  verified scores from `evals/results/summary.json` and `evals/results/bitext/summary.json`,
+  and known limitations.
+
+## STATUS
+**COMPLETE** (Phases 1–6 done; 40/40 pytest tests passing on Python 3.11.9).
 
 ## RULES
 - Never print or commit the API key or `.env`.

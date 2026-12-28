@@ -227,7 +227,14 @@ def _compute_tool_metrics(cases: list[dict], use_acceptable: bool) -> dict:
     }
 
 
-def _judge_answer(judge_llm, question: str, tool_outputs: list[dict], reference: str, answer: str) -> dict:
+def _judge_answer(
+    judge_llm,
+    question: str,
+    tool_outputs: list[dict],
+    reference: str,
+    answer: str,
+    judge_retries: int = 3,
+) -> dict:
     judge_input = {
         "question": question,
         "tool_results": tool_outputs,
@@ -245,34 +252,58 @@ def _judge_answer(judge_llm, question: str, tool_outputs: list[dict], reference:
         f"Reference answer: {reference}\n"
         f"Agent answer: {answer}\n"
     )
-    resp = _retry(lambda: judge_llm.invoke(prompt))
-    text = _message_text(resp)
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if not match:
-        return {
-            "faithfulness": None,
-            "relevance": None,
-            "reason": "",
-            "judge_input": judge_input,
-            "judge_error": f"Unparseable judge output: {text[:160]}",
-        }
-    try:
-        data = json.loads(match.group(0), strict=False)
-        return {
-            "faithfulness": int(data["faithfulness"]),
-            "relevance": int(data["relevance"]),
-            "reason": str(data.get("reason", "")).strip(),
-            "judge_input": judge_input,
-            "judge_error": None,
-        }
-    except Exception as exc:
-        return {
-            "faithfulness": None,
-            "relevance": None,
-            "reason": "",
-            "judge_input": judge_input,
-            "judge_error": f"Judge JSON parse error: {exc}\n{traceback.format_exc()}",
-        }
+    last_error = ""
+    for attempt in range(judge_retries):
+        resp = _retry(lambda: judge_llm.invoke(prompt))
+        text = _message_text(resp)
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if not match:
+            last_error = f"Unparseable judge output: {text[:160]}"
+            if attempt < judge_retries - 1:
+                time.sleep(1.0)
+                continue
+            return {
+                "faithfulness": None,
+                "relevance": None,
+                "reason": "",
+                "judge_input": judge_input,
+                "judge_error": last_error,
+            }
+        try:
+            data = json.loads(match.group(0), strict=False)
+            if "faithfulness" not in data or "relevance" not in data:
+                raise KeyError(
+                    "missing required key(s): "
+                    + ", ".join(k for k in ("faithfulness", "relevance") if k not in data)
+                )
+            faith = int(data["faithfulness"])
+            rel = int(data["relevance"])
+            return {
+                "faithfulness": faith,
+                "relevance": rel,
+                "reason": str(data.get("reason", "")).strip(),
+                "judge_input": judge_input,
+                "judge_error": None,
+            }
+        except Exception as exc:
+            last_error = f"Judge JSON parse error: {exc}\n{traceback.format_exc()}"
+            if attempt < judge_retries - 1:
+                time.sleep(1.0)
+                continue
+            return {
+                "faithfulness": None,
+                "relevance": None,
+                "reason": "",
+                "judge_input": judge_input,
+                "judge_error": last_error,
+            }
+    return {
+        "faithfulness": None,
+        "relevance": None,
+        "reason": "",
+        "judge_input": judge_input,
+        "judge_error": last_error or "Judge failed without returning scores.",
+    }
 
 
 def _run_graph_fact_eval(rows: list[dict]) -> dict:
@@ -568,7 +599,8 @@ def main() -> None:
                             "relevance": judge["relevance"],
                             "judge_reason": judge["reason"],
                             "judge_input": judge["judge_input"],
-                            "error": judge["judge_error"],
+                            "judge_error": judge["judge_error"],
+                            "error": None,
                             "traceback": None,
                         }
                     )
@@ -592,6 +624,7 @@ def main() -> None:
                             "relevance": None,
                             "judge_reason": "",
                             "judge_input": None,
+                            "judge_error": None,
                             "error": str(exc),
                             "traceback": tb,
                         }
@@ -616,12 +649,14 @@ def main() -> None:
 
     faith_scores = [c["faithfulness"] for c in case_results if c["faithfulness"] is not None]
     rel_scores = [c["relevance"] for c in case_results if c["relevance"] is not None]
-    errors = [c for c in case_results if c["error"] is not None]
+    errors = [c for c in case_results if c.get("error") is not None]
+    judge_errors = [c for c in case_results if c.get("judge_error") is not None]
 
     summary = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "total_cases": len(rows),
         "errors": len(errors),
+        "judge_errors": len(judge_errors),
         "tool_choice_flexible": _compute_tool_metrics(case_results, use_acceptable=True),
         "tool_choice_strict": _compute_tool_metrics(case_results, use_acceptable=False),
         "retrieval": {
@@ -656,5 +691,84 @@ def main() -> None:
     print(json.dumps(summary, indent=2))
 
 
+def rejudge_saved(case_ids: list[str]) -> None:
+    if not GEMINI_API_KEY:
+        raise SystemExit("GEMINI_API_KEY is not set in .env.")
+
+    cases_path = RESULTS_DIR / "cases.jsonl"
+    summary_path = RESULTS_DIR / "summary.json"
+    questions_by_id = {
+        r["id"]: r
+        for r in (
+            json.loads(line)
+            for line in QUESTIONS_PATH.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+    }
+    case_results = [
+        json.loads(line)
+        for line in cases_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    existing_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    target_set = set(case_ids)
+    judge_llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GEMINI_API_KEY)
+
+    for c in case_results:
+        if c["id"] not in target_set:
+            continue
+        row = questions_by_id[c["id"]]
+        print(f"Re-judging {c['id']} (without rerunning agent)...")
+        judge = _judge_answer(
+            judge_llm,
+            c["question"],
+            c.get("tool_results", []),
+            row.get("expected_answer", ""),
+            c.get("answer", ""),
+        )
+        c["faithfulness"] = judge["faithfulness"]
+        c["relevance"] = judge["relevance"]
+        c["judge_reason"] = judge["reason"]
+        c["judge_input"] = judge["judge_input"]
+        c["judge_error"] = judge["judge_error"]
+        c["error"] = None
+        print(f"  -> {c['id']}: faith={c['faithfulness']} rel={c['relevance']} err={c['judge_error']}")
+
+    faith_scores = [c["faithfulness"] for c in case_results if c["faithfulness"] is not None]
+    rel_scores = [c["relevance"] for c in case_results if c["relevance"] is not None]
+    errors = [c for c in case_results if c.get("error") is not None]
+    judge_errors = [c for c in case_results if c.get("judge_error") is not None]
+
+    summary = {
+        **existing_summary,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "total_cases": len(case_results),
+        "errors": len(errors),
+        "judge_errors": len(judge_errors),
+        "tool_choice_flexible": _compute_tool_metrics(case_results, use_acceptable=True),
+        "tool_choice_strict": _compute_tool_metrics(case_results, use_acceptable=False),
+        "answers": {
+            "scored_cases": len(faith_scores),
+            "avg_faithfulness": round(sum(faith_scores) / len(faith_scores), 2) if faith_scores else None,
+            "avg_relevance": round(sum(rel_scores) / len(rel_scores), 2) if rel_scores else None,
+        },
+    }
+
+    cases_path.write_text(
+        "\n".join(json.dumps(c) for c in case_results) + "\n",
+        encoding="utf-8",
+    )
+    summary_path.write_text(
+        json.dumps(summary, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    print("\n=== UPDATED EVAL SUMMARY ===")
+    print(json.dumps(summary, indent=2))
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) >= 2 and sys.argv[1] == "--rejudge":
+        rejudge_saved(sys.argv[2:])
+    else:
+        main()
