@@ -5,11 +5,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langgraph.types import Command
 
 from app import db, memory as memory_module, tools
 from app.config import (
@@ -154,16 +156,18 @@ def _apply_setup(app_db: Path, user_id: str, setup: dict) -> None:
             )
 
 
-def _extract_tool_calls_and_results(messages) -> tuple[list[str], list[dict]]:
+def _extract_tool_calls_and_results(messages) -> tuple[list[str], list[dict], list[dict]]:
     called: list[str] = []
+    call_details: list[dict] = []
     tool_outputs: list[dict] = []
     for m in messages:
         if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
             for tc in m.tool_calls:
                 called.append(tc["name"])
+                call_details.append({"name": tc["name"], "args": tc.get("args", {})})
         elif isinstance(m, ToolMessage):
             tool_outputs.append({"name": m.name, "content": m.content})
-    return called, tool_outputs
+    return called, call_details, tool_outputs
 
 
 def _compute_tool_metrics(cases: list[dict], use_acceptable: bool) -> dict:
@@ -224,6 +228,12 @@ def _compute_tool_metrics(cases: list[dict], use_acceptable: bool) -> dict:
 
 
 def _judge_answer(judge_llm, question: str, tool_outputs: list[dict], reference: str, answer: str) -> dict:
+    judge_input = {
+        "question": question,
+        "tool_results": tool_outputs,
+        "reference_answer": reference,
+        "agent_answer": answer,
+    }
     prompt = (
         "You are evaluating a customer support agent's answer.\n"
         "Return ONLY valid JSON with keys:\n"
@@ -239,13 +249,30 @@ def _judge_answer(judge_llm, question: str, tool_outputs: list[dict], reference:
     text = _message_text(resp)
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if not match:
-        return {"faithfulness": None, "relevance": None, "reason": f"Unparseable judge output: {text[:120]}"}
-    data = json.loads(match.group(0))
-    return {
-        "faithfulness": int(data["faithfulness"]),
-        "relevance": int(data["relevance"]),
-        "reason": str(data.get("reason", "")).strip(),
-    }
+        return {
+            "faithfulness": None,
+            "relevance": None,
+            "reason": "",
+            "judge_input": judge_input,
+            "judge_error": f"Unparseable judge output: {text[:160]}",
+        }
+    try:
+        data = json.loads(match.group(0), strict=False)
+        return {
+            "faithfulness": int(data["faithfulness"]),
+            "relevance": int(data["relevance"]),
+            "reason": str(data.get("reason", "")).strip(),
+            "judge_input": judge_input,
+            "judge_error": None,
+        }
+    except Exception as exc:
+        return {
+            "faithfulness": None,
+            "relevance": None,
+            "reason": "",
+            "judge_input": judge_input,
+            "judge_error": f"Judge JSON parse error: {exc}\n{traceback.format_exc()}",
+        }
 
 
 def _run_graph_fact_eval(rows: list[dict]) -> dict:
@@ -471,12 +498,51 @@ def main() -> None:
                         )
                     )
                     state = g.get_state(cfg)
-                    pending_count = len(state.interrupts)
-                    called, tool_outputs = _extract_tool_calls_and_results(result["messages"])
-                    if pending_count > 0:
-                        answer = f"[PENDING {pending_count} interrupt(s): {[i.value for i in state.interrupts]}]"
+                    pending_interrupts = list(state.interrupts)
+                    pending_count = len(pending_interrupts)
+                    pending_orders = [
+                        i.value.get("order_id")
+                        for i in pending_interrupts
+                        if isinstance(i.value, dict) and i.value.get("type") == "refund"
+                    ]
+                    mentioned_orders = sorted(set(re.findall(r"ORD-\d+", row["question"])))
+                    multi_refund_check = None
+
+                    if "issue_refund" in row.get("expected_tools", []) and len(mentioned_orders) > 1:
+                        multi_refund_check = {
+                            "expected_orders": mentioned_orders,
+                            "interrupted_orders": sorted(o for o in pending_orders if o),
+                            "all_orders_interrupted": set(mentioned_orders) <= set(pending_orders),
+                        }
+                        # Resume each interrupt one at a time to verify completion.
+                        resumed_result = result
+                        while True:
+                            st = g.get_state(cfg)
+                            if not st.interrupts:
+                                break
+                            intr = st.interrupts[0]
+                            val = (
+                                {"decision": "approve", "message": "Eval auto-approve"}
+                                if isinstance(intr.value, dict) and intr.value.get("type") == "refund"
+                                else "Eval admin reply"
+                            )
+                            resumed_result = _retry(
+                                lambda v=val, i_id=intr.id: g.invoke(
+                                    Command(resume={i_id: v}), config=cfg
+                                )
+                            )
+                        called, call_details, tool_outputs = _extract_tool_calls_and_results(
+                            resumed_result["messages"]
+                        )
+                        answer = _message_text(resumed_result["messages"][-1])
                     else:
-                        answer = _message_text(result["messages"][-1])
+                        called, call_details, tool_outputs = _extract_tool_calls_and_results(
+                            result["messages"]
+                        )
+                        if pending_count > 0:
+                            answer = f"[PENDING {pending_count} interrupt(s): {[i.value for i in pending_interrupts]}]"
+                        else:
+                            answer = _message_text(result["messages"][-1])
 
                     judge = _judge_answer(
                         judge_llm,
@@ -493,15 +559,21 @@ def main() -> None:
                             "expected_tools": row.get("expected_tools", []),
                             "acceptable_tools": row.get("acceptable_tools", []),
                             "actual_tools": called,
+                            "tool_calls": call_details,
+                            "tool_results": tool_outputs,
                             "pending_interrupts": pending_count,
+                            "multi_refund_check": multi_refund_check,
                             "answer": answer,
                             "faithfulness": judge["faithfulness"],
                             "relevance": judge["relevance"],
                             "judge_reason": judge["reason"],
-                            "error": None,
+                            "judge_input": judge["judge_input"],
+                            "error": judge["judge_error"],
+                            "traceback": None,
                         }
                     )
                 except Exception as exc:
+                    tb = traceback.format_exc()
                     print(f"  [ERROR] {cid}: {exc}")
                     case_results.append(
                         {
@@ -511,12 +583,17 @@ def main() -> None:
                             "expected_tools": row.get("expected_tools", []),
                             "acceptable_tools": row.get("acceptable_tools", []),
                             "actual_tools": [],
+                            "tool_calls": [],
+                            "tool_results": [],
                             "pending_interrupts": 0,
+                            "multi_refund_check": None,
                             "answer": "",
                             "faithfulness": None,
                             "relevance": None,
                             "judge_reason": "",
+                            "judge_input": None,
                             "error": str(exc),
+                            "traceback": tb,
                         }
                     )
                 finally:
@@ -554,7 +631,7 @@ def main() -> None:
         },
         "knowledge_graph": {
             "cases": kg_eval["cases"],
-            "avg_precision": kg_eval["avg_precision"],
+            "product_level_precision": kg_eval["avg_precision"],
             "avg_recall": kg_eval["avg_recall"],
         },
         "answers": {
